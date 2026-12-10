@@ -1,0 +1,35 @@
+---
+# roles/ans_adcs/tasks/export_ca_files.yml
+#
+# Writes the CA's current certificate and CRL to the work folder under the names its AIA and CDP URLs use (%3%4.crt
+# and %3%8.crl, with no renewal suffix for a first-generation CA), and fetches both to the controller.
+
+- name: Export the CA certificate and CRL of {{ ans_adcs__ca_name }}
+  ansible.windows.win_powershell:
+    parameters:
+      Dir: "{{ ans_adcs_work_dir }}"
+      Name: "{{ ans_adcs__ca_name }}"
+    script: |
+      param($Dir, $Name)
+      $ErrorActionPreference = 'Continue'
+      $Ansible.Changed = $false
+      foreach ($pair in @(@('-ca.cert', "$Name.crt"), @('-getcrl', "$Name.crl"))) {
+          $target = Join-Path $Dir $pair[1]
+          $temp = "$target.new"
+          $out = & certutil.exe -f $pair[0] $temp 2>&1
+          if ($LASTEXITCODE -ne 0) { throw "certutil $($pair[0]) failed: $out" }
+          $old = if (Test-Path -LiteralPath $target) { (Get-FileHash -LiteralPath $target).Hash } else { '' }
+          if ((Get-FileHash -LiteralPath $temp).Hash -ne $old) {
+              Move-Item -LiteralPath $temp -Destination $target -Force
+              $Ansible.Changed = $true
+          } else {
+              Remove-Item -LiteralPath $temp
+          }
+      }
+
+- name: Fetch the CA certificate and CRL to the controller
+  ansible.builtin.fetch:
+    src: "{{ ans_adcs_work_dir }}\\{{ ans_adcs__ca_name }}.{{ item }}"
+    dest: "{{ ans_adcs_transfer_dir }}/"
+    flat: true
+  loop: [crt, crl]

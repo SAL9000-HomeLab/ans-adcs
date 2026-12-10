@@ -1,0 +1,49 @@
+---
+# roles/ans_adcs/tasks/root_sign.yml
+#
+# Signs the subordinate's request on the root and fetches the certificate. A standalone CA leaves requests pending,
+# so the request is resubmitted (issued) by the administrator running this. A request already signed is not signed
+# again: the certificate is kept next to a copy of the request it answers.
+
+- name: Find the subordinate CA's state
+  ansible.builtin.set_fact:
+    ans_adcs__sub_state: >-
+      {{ hostvars[groups['adcs_subordinate'][0]]['ans_adcs__state']['state'] | default('unknown') }}
+
+- name: Sign the subordinate CA request
+  when: ans_adcs__sub_state == 'pending'
+  block:
+    - name: Copy the subordinate CA request to the root
+      ansible.windows.win_copy:
+        src: "{{ ans_adcs_transfer_dir }}/{{ ans_adcs_sub_ca_name }}.req"
+        dest: "{{ ans_adcs_work_dir }}\\{{ ans_adcs_sub_ca_name }}.req"
+      register: ans_adcs__req_copy
+
+    - name: Issue the subordinate CA certificate
+      ansible.windows.win_powershell:
+        parameters:
+          CAName: "{{ ans_adcs_root_ca_name }}"
+          Request: "{{ ans_adcs_work_dir }}\\{{ ans_adcs_sub_ca_name }}.req"
+          Certificate: "{{ ans_adcs_work_dir }}\\{{ ans_adcs_sub_ca_name }}-issued.crt"
+          Force: "{{ ans_adcs__req_copy is changed }}"
+        script: |
+          param($CAName, $Request, $Certificate, [bool]$Force)
+          $ErrorActionPreference = 'Continue'
+          if (-not $Force -and (Test-Path -LiteralPath $Certificate)) { $Ansible.Changed = $false; return }
+          $config = "$env:COMPUTERNAME\$CAName"
+          $out = & certreq.exe -q -config $config -submit $Request 2>&1 | Out-String
+          if ($out -notmatch 'RequestId:\s*"?(\d+)') { throw "certreq -submit gave no request id: $out" }
+          $id = $Matches[1]
+          $out = & certutil.exe -config $config -resubmit $id 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "certutil -resubmit $id failed: $out" }
+          $out = & certreq.exe -q -f -config $config -retrieve $id $Certificate 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $Certificate)) {
+              throw "certreq -retrieve $id failed: $out"
+          }
+          $Ansible.Result = @{ request_id = [int]$id }
+
+    - name: Fetch the subordinate CA certificate to the controller
+      ansible.builtin.fetch:
+        src: "{{ ans_adcs_work_dir }}\\{{ ans_adcs_sub_ca_name }}-issued.crt"
+        dest: "{{ ans_adcs_transfer_dir }}/"
+        flat: true

@@ -1,0 +1,12 @@
+---
+# roles/ans_adcs/tasks/main.yml
+#
+# The PKI is built across two hosts in a fixed order, so the role has no single entry point. Use the repository's
+# site.yml and playbook_root_crl.yml, which call the task files below with tasks_from.
+
+- name: Explain how to run the role
+  ansible.builtin.fail:
+    msg: >-
+      ans_adcs runs in steps across the root and subordinate CA: use site.yml (build) or playbook_root_crl.yml
+      (re-sign the root CRL), or include the role with tasks_from: power, root, sub_request, root_sign, sub_install,
+      root_crl or sub_publish_root_crl.

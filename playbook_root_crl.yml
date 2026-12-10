@@ -1,0 +1,63 @@
+---
+# Re-signs the offline root's CRL and publishes it on the subordinate. Schedule this in Ascender well inside the root
+# CRL period (ans_adcs_root_crl_period_units months), for example monthly.
+
+- name: Prepare the controller and power on the root CA
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Create a transfer folder for CA files
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: ans-adcs-
+      register: ans_adcs__transfer
+
+    - name: Note the transfer folder
+      ansible.builtin.set_fact:
+        ans_adcs__transfer_dir: "{{ ans_adcs__transfer.path }}"
+
+    - name: Power on the root CA
+      ansible.builtin.include_role:
+        name: ans_adcs
+        tasks_from: power
+      vars:
+        ans_adcs__power: started
+
+- name: Sign a new root CRL
+  hosts: adcs_root
+  gather_facts: false
+  pre_tasks:
+    - name: Wait for the root CA to answer
+      ansible.builtin.wait_for_connection:
+        timeout: 600
+  tasks:
+    - name: Sign and fetch the root CRL
+      ansible.builtin.include_role:
+        name: ans_adcs
+        tasks_from: root_crl
+
+- name: Publish the root CRL
+  hosts: adcs_subordinate
+  gather_facts: false
+  tasks:
+    - name: Copy the root CRL to the HTTP folder
+      ansible.builtin.include_role:
+        name: ans_adcs
+        tasks_from: sub_publish_root_crl
+
+- name: Power off the root CA and clean up
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Power off the root CA
+      ansible.builtin.include_role:
+        name: ans_adcs
+        tasks_from: power
+      vars:
+        ans_adcs__power: stopped
+      when: hostvars[groups['adcs_root'][0]]['ans_adcs_root_power_off'] | default(true) | bool
+
+    - name: Remove the transfer folder
+      ansible.builtin.file:
+        path: "{{ ans_adcs__transfer_dir }}"
+        state: absent

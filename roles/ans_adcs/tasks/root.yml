@@ -1,0 +1,98 @@
+---
+# roles/ans_adcs/tasks/root.yml
+#
+# Builds the offline standalone root CA, configures its CRL and AIA, and brings its certificate and CRL to the
+# controller for the subordinate.
+
+- name: Run the shared checks
+  ansible.builtin.import_tasks: prereqs.yml
+
+- name: Check that the root CA is not a domain member
+  ansible.builtin.assert:
+    that: ans_adcs_root_allow_domain_member | bool or not ans_adcs__state.domain_member | bool
+    fail_msg: >-
+      {{ inventory_hostname }} is joined to a domain. The offline root should be a standalone workgroup machine;
+      set ans_adcs_root_allow_domain_member to true to build it anyway.
+    quiet: true
+
+- name: Check that no other CA is configured here
+  ansible.builtin.assert:
+    that: ans_adcs__state.state == 'none' or ans_adcs__state.name == ans_adcs_root_ca_name
+    fail_msg: >-
+      {{ inventory_hostname }} already runs CA '{{ ans_adcs__state.name }}', not '{{ ans_adcs_root_ca_name }}'.
+    quiet: true
+
+- name: Write CAPolicy.inf for the root CA
+  ansible.windows.win_template:
+    src: CAPolicy-root.inf.j2
+    dest: C:\Windows\CAPolicy.inf
+
+- name: Install the root CA with an ML-DSA key of set {{ ans_adcs_root_parameter_set }}
+  ansible.windows.win_powershell:
+    parameters:
+      CAName: "{{ ans_adcs_root_ca_name }}"
+      Suffix: "{{ ans_adcs_ca_dn_suffix }}"
+      Provider: "{{ ans_adcs__provider_format.format(ans_adcs_root_parameter_set | int) }}"
+      KeyLength: "{{ ans_adcs__key_lengths[ans_adcs_root_parameter_set | int] }}"
+      Years: "{{ ans_adcs_root_validity_years }}"
+    script: |
+      param($CAName, $Suffix, $Provider, [int]$KeyLength, [int]$Years)
+      $ErrorActionPreference = 'Stop'
+      $setup = @{
+          CAType              = 'StandaloneRootCA'
+          CACommonName        = $CAName
+          CryptoProviderName  = $Provider
+          KeyLength           = $KeyLength
+          HashAlgorithmName   = 'NoHash'
+          ValidityPeriod      = 'Years'
+          ValidityPeriodUnits = $Years
+          Force               = $true
+      }
+      if ($Suffix) { $setup.CADistinguishedNameSuffix = $Suffix }
+      $result = Install-AdcsCertificationAuthority @setup
+      if ($result.ErrorId -ne 0) { throw "Install-AdcsCertificationAuthority: $($result.ErrorString)" }
+  when: ans_adcs__state.state == 'none'
+
+- name: Configure the root CA
+  ansible.builtin.include_tasks: ca_settings.yml
+  vars:
+    ans_adcs__ca_name: "{{ ans_adcs_root_ca_name }}"
+    ans_adcs__ca_settings:
+      - { name: ValidityPeriod, type: string, data: Years }
+      - { name: ValidityPeriodUnits, type: dword, data: "{{ ans_adcs_sub_validity_years }}" }
+      - { name: CRLPeriod, type: string, data: "{{ ans_adcs_root_crl_period }}" }
+      - { name: CRLPeriodUnits, type: dword, data: "{{ ans_adcs_root_crl_period_units }}" }
+      - { name: CRLOverlapPeriod, type: string, data: "{{ ans_adcs_root_crl_overlap_period }}" }
+      - { name: CRLOverlapUnits, type: dword, data: "{{ ans_adcs_root_crl_overlap_units }}" }
+      - { name: CRLDeltaPeriodUnits, type: dword, data: 0 }
+      - { name: AuditFilter, type: dword, data: 127 }
+      # 1 = publish the CRL or certificate to this path; 2 = put this URL in issued certificates.
+      - name: CRLPublicationURLs
+        type: multistring
+        data:
+          - 1:C:\Windows\system32\CertSrv\CertEnroll\%3%8.crl
+          - "2:{{ ans_adcs__url_base }}/%3%8.crl"
+      - name: CACertPublicationURLs
+        type: multistring
+        data:
+          - 1:C:\Windows\system32\CertSrv\CertEnroll\%3%4.crt
+          - "2:{{ ans_adcs__url_base }}/%3%4.crt"
+
+- name: Export the root CA certificate and CRL
+  ansible.builtin.include_tasks: export_ca_files.yml
+  vars:
+    ans_adcs__ca_name: "{{ ans_adcs_root_ca_name }}"
+
+- name: Back up the root CA key and database
+  ansible.windows.win_powershell:
+    parameters:
+      Path: "{{ ans_adcs_work_dir }}\\backup"
+      Password: "{{ ans_adcs_root_backup_password }}"
+    script: |
+      param($Path, $Password)
+      $ErrorActionPreference = 'Stop'
+      if (Test-Path -LiteralPath (Join-Path $Path 'DataBase')) { $Ansible.Changed = $false; return }
+      $secure = ConvertTo-SecureString -String $Password -AsPlainText -Force
+      Backup-CARoleService -Path $Path -Password $secure
+  when: ans_adcs_root_backup_password | length > 0
+  no_log: true

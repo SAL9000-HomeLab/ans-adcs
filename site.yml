@@ -1,0 +1,89 @@
+---
+# Builds the two-tier ML-DSA PKI. The offline root is powered on through Proxmox, builds its CA and signs the
+# subordinate's request, then is powered off again. Every play is idempotent: re-running it converges a partly built
+# PKI and changes nothing on a finished one.
+
+- name: Prepare the controller and power on the root CA
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Create a transfer folder for CA files
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: ans-adcs-
+      register: ans_adcs__transfer
+
+    - name: Note the transfer folder
+      ansible.builtin.set_fact:
+        ans_adcs__transfer_dir: "{{ ans_adcs__transfer.path }}"
+
+    - name: Power on the root CA
+      ansible.builtin.include_role:
+        name: ans_adcs
+        tasks_from: power
+      vars:
+        ans_adcs__power: started
+
+- name: Build the offline root CA
+  hosts: adcs_root
+  gather_facts: false
+  pre_tasks:
+    - name: Wait for the root CA to answer
+      ansible.builtin.wait_for_connection:
+        timeout: 600
+  roles:
+    - role: ans_features
+      ans_features_adcs_cert_authority: present
+  tasks:
+    - name: Install and configure the root CA
+      ansible.builtin.include_role:
+        name: ans_adcs
+        tasks_from: root
+
+- name: Request the subordinate CA certificate
+  hosts: adcs_subordinate
+  gather_facts: false
+  roles:
+    - role: ans_features
+      ans_features_adcs_cert_authority: present
+      ans_features_web_server: present
+  tasks:
+    - name: Install the subordinate CA up to its request
+      ansible.builtin.include_role:
+        name: ans_adcs
+        tasks_from: sub_request
+
+- name: Sign the subordinate CA certificate on the root
+  hosts: adcs_root
+  gather_facts: false
+  tasks:
+    - name: Issue the subordinate CA certificate
+      ansible.builtin.include_role:
+        name: ans_adcs
+        tasks_from: root_sign
+
+- name: Finish the subordinate CA
+  hosts: adcs_subordinate
+  gather_facts: false
+  tasks:
+    - name: Publish the root and install the subordinate CA certificate
+      ansible.builtin.include_role:
+        name: ans_adcs
+        tasks_from: sub_install
+
+- name: Power off the root CA and clean up
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Power off the root CA
+      ansible.builtin.include_role:
+        name: ans_adcs
+        tasks_from: power
+      vars:
+        ans_adcs__power: stopped
+      when: hostvars[groups['adcs_root'][0]]['ans_adcs_root_power_off'] | default(true) | bool
+
+    - name: Remove the transfer folder
+      ansible.builtin.file:
+        path: "{{ ans_adcs__transfer_dir }}"
+        state: absent

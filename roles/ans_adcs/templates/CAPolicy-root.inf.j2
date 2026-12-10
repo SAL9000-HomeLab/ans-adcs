@@ -1,0 +1,20 @@
+; {{ ansible_managed }}
+; Read once by Install-AdcsCertificationAuthority, and again when the root CA certificate is renewed.
+[Version]
+Signature="$Windows NT$"
+
+[Certsrv_Server]
+RenewalValidityPeriod=Years
+RenewalValidityPeriodUnits={{ ans_adcs_root_validity_years }}
+CRLPeriod={{ ans_adcs_root_crl_period }}
+CRLPeriodUnits={{ ans_adcs_root_crl_period_units }}
+CRLDeltaPeriodUnits=0
+AlternateSignatureAlgorithm=0
+LoadDefaultTemplates=0
+
+; A root certificate carries no CRL distribution point or AIA of its own.
+[CRLDistributionPoint]
+Empty=True
+
+[AuthorityInformationAccess]
+Empty=True

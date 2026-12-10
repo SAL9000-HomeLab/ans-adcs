@@ -1,7 +1,8 @@
 ---
 # Builds the two-tier ML-DSA PKI. The offline root is powered on through Proxmox, builds its CA and signs the
 # subordinate's request, then is powered off again. Every play is idempotent: re-running it converges a partly built
-# PKI and changes nothing on a finished one.
+# PKI and changes nothing on a finished one. ans_features is included dynamically, so CI's syntax check does not
+# need the role installed (the shared workflow installs only collections).
 
 - name: Prepare the controller and power on the root CA
   hosts: localhost
@@ -31,10 +32,13 @@
     - name: Wait for the root CA to answer
       ansible.builtin.wait_for_connection:
         timeout: 600
-  roles:
-    - role: ans_features
-      ans_features_adcs_cert_authority: present
   tasks:
+    - name: Install the Certification Authority feature
+      ansible.builtin.include_role:
+        name: ans_features
+      vars:
+        ans_features_adcs_cert_authority: present
+
     - name: Install and configure the root CA
       ansible.builtin.include_role:
         name: ans_adcs
@@ -43,11 +47,14 @@
 - name: Request the subordinate CA certificate
   hosts: adcs_subordinate
   gather_facts: false
-  roles:
-    - role: ans_features
-      ans_features_adcs_cert_authority: present
-      ans_features_web_server: present
   tasks:
+    - name: Install the Certification Authority and IIS features
+      ansible.builtin.include_role:
+        name: ans_features
+      vars:
+        ans_features_adcs_cert_authority: present
+        ans_features_web_server: present
+
     - name: Install the subordinate CA up to its request
       ansible.builtin.include_role:
         name: ans_adcs

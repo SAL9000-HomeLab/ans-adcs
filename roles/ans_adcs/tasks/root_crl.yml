@@ -1,0 +1,31 @@
+---
+# roles/ans_adcs/tasks/root_crl.yml
+#
+# Re-signs the root CRL and fetches it to the controller. Run from playbook_root_crl.yml on a schedule, because the
+# offline root cannot publish on its own.
+
+- name: Check the CA variables
+  ansible.builtin.assert:
+    that:
+      - ans_adcs_root_ca_name | length > 0
+      - ans_adcs_transfer_dir | length > 0
+    fail_msg: Set ans_adcs_root_ca_name, and run this through playbook_root_crl.yml.
+    quiet: true
+
+- name: Make sure Certificate Services is running
+  ansible.windows.win_service:
+    name: certsvc
+    state: started
+
+- name: Sign a new root CRL
+  ansible.windows.win_command: certutil.exe -crl
+  register: ans_adcs__crl_result
+  until: ans_adcs__crl_result.rc == 0
+  retries: 6
+  delay: 10
+  changed_when: true
+
+- name: Export and fetch the root CA certificate and CRL
+  ansible.builtin.include_tasks: export_ca_files.yml
+  vars:
+    ans_adcs__ca_name: "{{ ans_adcs_root_ca_name }}"

@@ -1,0 +1,17 @@
+---
+# roles/ans_adcs/handlers/main.yml
+#
+# CA registry settings take effect when Certificate Services restarts; a new CRL is then signed with them.
+
+- name: Restart Certificate Services
+  ansible.windows.win_service:
+    name: certsvc
+    state: restarted
+
+- name: Publish a new CRL
+  ansible.windows.win_command: certutil.exe -crl
+  register: ans_adcs__crl_result
+  until: ans_adcs__crl_result.rc == 0
+  retries: 6
+  delay: 10
+  changed_when: true

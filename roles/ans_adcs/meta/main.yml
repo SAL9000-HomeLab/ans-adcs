@@ -1,0 +1,17 @@
+---
+galaxy_info:
+  author: Roland Serman
+  description: Builds a two-tier ML-DSA AD CS PKI, an offline root CA and an enterprise subordinate CA
+  license: MIT
+  min_ansible_version: "2.16"
+  platforms:
+    - name: Windows
+      versions:
+        - "2025"
+  galaxy_tags:
+    - windows
+    - adcs
+    - pki
+    - pqc
+
+dependencies: []

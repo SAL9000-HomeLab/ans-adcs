@@ -1,0 +1,60 @@
+---
+# roles/ans_adcs/tasks/power.yml
+#
+# Starts or stops the offline root CA VM through the Proxmox API (pvesh on a cluster node, which finds the VM's node
+# itself, so a migrated VM is still found). Expects ans_adcs__power: started or stopped. Runs on localhost and reads
+# the vmid from the first adcs_root host.
+
+- name: Find the root CA VM id
+  ansible.builtin.set_fact:
+    ans_adcs__vmid: "{{ hostvars[groups['adcs_root'][0]]['ans_adcs_root_vmid'] | default(ans_adcs_root_vmid) | int }}"
+
+- name: Check the Proxmox settings
+  ansible.builtin.assert:
+    that:
+      - ans_adcs__vmid | int > 0
+      - ans_adcs_proxmox_host | length > 0
+      - ans_adcs__power in ['started', 'stopped']
+    fail_msg: Set ans_adcs_root_vmid on the root CA host, and put a Proxmox node in the proxmox group.
+    quiet: true
+
+- name: Look up the root CA VM
+  ansible.builtin.command:
+    argv: [pvesh, get, /cluster/resources, --type, vm, --output-format, json]
+  delegate_to: "{{ ans_adcs_proxmox_host }}"
+  register: ans_adcs__resources
+  changed_when: false
+
+- name: Note the VM's node and status
+  ansible.builtin.set_fact:
+    ans_adcs__vm: >-
+      {{ ans_adcs__resources.stdout | from_json | selectattr('vmid', 'equalto', ans_adcs__vmid | int) | first
+         | default({}) }}
+
+- name: Fail when the VM does not exist
+  ansible.builtin.assert:
+    that: ans_adcs__vm.node is defined
+    fail_msg: No VM with id {{ ans_adcs__vmid }} in the Proxmox cluster.
+    quiet: true
+
+- name: Change the root CA VM's power state
+  ansible.builtin.command:
+    argv:
+      - pvesh
+      - create
+      - >-
+        /nodes/{{ ans_adcs__vm.node }}/qemu/{{ ans_adcs__vmid }}/status/{{
+        'start' if ans_adcs__power == 'started' else 'shutdown' }}
+  delegate_to: "{{ ans_adcs_proxmox_host }}"
+  when: ans_adcs__vm.status != ('running' if ans_adcs__power == 'started' else 'stopped')
+  changed_when: true
+
+- name: Wait for the root CA VM to be {{ ans_adcs__power }}
+  ansible.builtin.command:
+    argv: [pvesh, get, "/nodes/{{ ans_adcs__vm.node }}/qemu/{{ ans_adcs__vmid }}/status/current", --output-format, json]
+  delegate_to: "{{ ans_adcs_proxmox_host }}"
+  register: ans_adcs__vm_status
+  until: (ans_adcs__vm_status.stdout | from_json).status == ('running' if ans_adcs__power == 'started' else 'stopped')
+  retries: "{{ (ans_adcs_power_timeout | int / 10) | int }}"
+  delay: 10
+  changed_when: false

@@ -1,0 +1,16 @@
+---
+# roles/ans_adcs/vars/main.yml
+#
+# Internal constants. Key lengths are the public key size in bits (bytes x 8), which Install-AdcsCertificationAuthority
+# expects as -KeyLength for the ML-DSA providers. 20736 (87) and 15616 (65) come from the Microsoft guide; 10496 (44)
+# follows the same rule.
+ans_adcs__key_lengths:
+  44: 10496
+  65: 15616
+  87: 20736
+
+ans_adcs__provider_format: "ML-DSA:{0}#Microsoft Software Key Storage Provider"
+
+ans_adcs__config_key: HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration
+
+ans_adcs__url_base: "http://{{ ans_adcs_http_host }}/{{ ans_adcs_iis_virtual_directory }}"

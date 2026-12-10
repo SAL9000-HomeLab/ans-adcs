@@ -1,0 +1,27 @@
+---
+# roles/ans_adcs/tasks/ca_settings.yml
+#
+# Sets CA registry values (what certutil -setreg writes) under the CA's own key, then restarts Certificate Services
+# and publishes a new CRL when any changed. Expects ans_adcs__ca_name and ans_adcs__ca_settings.
+
+- name: Set the CA registry values for {{ ans_adcs__ca_name }}
+  ansible.windows.win_regedit:
+    path: "{{ ans_adcs__config_key }}\\{{ ans_adcs__ca_name }}"
+    name: "{{ item.name }}"
+    type: "{{ item.type }}"
+    data: "{{ item.data }}"
+  loop: "{{ ans_adcs__ca_settings }}"
+  loop_control:
+    label: "{{ item.name }}"
+  notify:
+    - Restart Certificate Services
+    - Publish a new CRL
+
+- name: Make sure Certificate Services is running
+  ansible.windows.win_service:
+    name: certsvc
+    start_mode: auto
+    state: started
+
+- name: Apply the CA settings now
+  ansible.builtin.meta: flush_handlers

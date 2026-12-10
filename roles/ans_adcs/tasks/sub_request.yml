@@ -1,0 +1,71 @@
+---
+# roles/ans_adcs/tasks/sub_request.yml
+#
+# Installs the enterprise subordinate CA up to its certificate request and fetches the request to the controller.
+# Install-AdcsCertificationAuthority has no documented PowerShell example for an ML-DSA subordinate; this uses the
+# same provider and key length parameters as the root.
+
+- name: Run the shared checks
+  ansible.builtin.import_tasks: prereqs.yml
+
+- name: Check the subordinate CA host and credentials
+  ansible.builtin.assert:
+    that:
+      - ans_adcs__state.domain_member | bool
+      - ans_adcs__state.state == 'none' or ans_adcs__state.name == ans_adcs_sub_ca_name
+      - ans_adcs__state.state == 'installed' or ans_adcs_enterprise_admin_user | length > 0
+      - ans_adcs__state.state == 'installed' or ans_adcs_enterprise_admin_password | length > 0
+    fail_msg: >-
+      The subordinate CA must be a domain member, must not run another CA (found '{{ ans_adcs__state.name }}'), and
+      needs ans_adcs_enterprise_admin_user and ans_adcs_enterprise_admin_password (Enterprise Admins) to install.
+    quiet: true
+
+- name: Write CAPolicy.inf for the subordinate CA
+  ansible.windows.win_template:
+    src: CAPolicy-sub.inf.j2
+    dest: C:\Windows\CAPolicy.inf
+
+- name: Install the subordinate CA and write its request, ML-DSA key of set {{ ans_adcs_sub_parameter_set }}
+  ansible.windows.win_powershell:
+    parameters:
+      CAName: "{{ ans_adcs_sub_ca_name }}"
+      Suffix: "{{ ans_adcs_ca_dn_suffix }}"
+      Provider: "{{ ans_adcs__provider_format.format(ans_adcs_sub_parameter_set | int) }}"
+      KeyLength: "{{ ans_adcs__key_lengths[ans_adcs_sub_parameter_set | int] }}"
+      Request: "{{ ans_adcs_work_dir }}\\{{ ans_adcs_sub_ca_name }}.req"
+    script: |
+      param($CAName, $Suffix, $Provider, [int]$KeyLength, $Request)
+      $ErrorActionPreference = 'Stop'
+      $setup = @{
+          CAType                 = 'EnterpriseSubordinateCA'
+          CACommonName           = $CAName
+          CryptoProviderName     = $Provider
+          KeyLength              = $KeyLength
+          HashAlgorithmName      = 'NoHash'
+          OutputCertRequestFile  = $Request
+          Force                  = $true
+      }
+      if ($Suffix) { $setup.CADistinguishedNameSuffix = $Suffix }
+      $result = Install-AdcsCertificationAuthority @setup
+      # A subordinate that writes a request file ends with a warning that setup is incomplete (ErrorId 398).
+      if (-not (Test-Path -LiteralPath $Request)) {
+          throw "Install-AdcsCertificationAuthority wrote no request ($($result.ErrorId)): $($result.ErrorString)"
+      }
+  become: true
+  become_method: ansible.builtin.runas
+  become_user: "{{ ans_adcs_enterprise_admin_user }}"
+  vars:
+    ansible_become_password: "{{ ans_adcs_enterprise_admin_password }}"
+  when: ans_adcs__state.state == 'none'
+
+- name: Note that the subordinate CA waits for its certificate
+  ansible.builtin.set_fact:
+    ans_adcs__state: "{{ ans_adcs__state | combine({'state': 'pending', 'name': ans_adcs_sub_ca_name}) }}"
+  when: ans_adcs__state.state == 'none'
+
+- name: Fetch the subordinate CA request to the controller
+  ansible.builtin.fetch:
+    src: "{{ ans_adcs_work_dir }}\\{{ ans_adcs_sub_ca_name }}.req"
+    dest: "{{ ans_adcs_transfer_dir }}/"
+    flat: true
+  when: ans_adcs__state.state == 'pending'

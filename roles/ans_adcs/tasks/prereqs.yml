@@ -1,0 +1,69 @@
+---
+# roles/ans_adcs/tasks/prereqs.yml
+#
+# Checks shared by both tiers: the variables, Windows Server 2025 with the ML-DSA update, and the work folder.
+
+- name: Check the CA variables
+  ansible.builtin.assert:
+    that:
+      - ans_adcs_root_ca_name is match('^[A-Za-z0-9-]{1,64}$')
+      - ans_adcs_sub_ca_name is match('^[A-Za-z0-9-]{1,64}$')
+      - ans_adcs_root_ca_name != ans_adcs_sub_ca_name
+      - ans_adcs_root_parameter_set | int in ans_adcs__key_lengths
+      - ans_adcs_sub_parameter_set | int in ans_adcs__key_lengths
+      - ans_adcs_http_host | length > 0
+      - ans_adcs_transfer_dir | length > 0
+    fail_msg: >-
+      Set ans_adcs_root_ca_name and ans_adcs_sub_ca_name (different; letters, digits and hyphens), parameter sets of
+      44, 65 or 87, and ans_adcs_http_host. Run the role through the repository's playbooks, which create the
+      controller transfer folder.
+    quiet: true
+
+- name: Read the Windows build
+  ansible.windows.win_reg_stat:
+    path: HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion
+    name: "{{ item }}"
+  loop: [CurrentBuild, UBR, InstallationType]
+  register: ans_adcs__build
+
+- name: Check for Windows Server 2025 with KB5087539 or later
+  vars:
+    ans_adcs__build_number: "{{ ans_adcs__build.results[0].value | int }}"
+    ans_adcs__ubr: "{{ ans_adcs__build.results[1].value | int }}"
+  ansible.builtin.assert:
+    that:
+      - ans_adcs__build.results[2].value in ['Server', 'Server Core']
+      - >-
+        ans_adcs__build_number | int > ans_adcs_min_build | int or
+        (ans_adcs__build_number | int == ans_adcs_min_build | int and ans_adcs__ubr | int >= ans_adcs_min_ubr | int)
+    fail_msg: >-
+      {{ inventory_hostname }} runs build {{ ans_adcs__build_number }}.{{ ans_adcs__ubr }}
+      ({{ ans_adcs__build.results[2].value }}). ML-DSA CAs need Windows Server 2025 build
+      {{ ans_adcs_min_build }}.{{ ans_adcs_min_ubr }} (KB5087539) or later: install the latest cumulative update.
+    quiet: true
+
+- name: Create the work folder
+  ansible.windows.win_file:
+    path: "{{ ans_adcs_work_dir }}"
+    state: directory
+
+- name: Read the CA state
+  ansible.windows.win_powershell:
+    script: |
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+      $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration'
+      $active = (Get-ItemProperty -Path $key -Name Active -ErrorAction SilentlyContinue).Active
+      $domain = (Get-CimInstance -ClassName Win32_ComputerSystem).PartOfDomain
+      if (-not $active) {
+          return @{ state = 'none'; name = ''; domain_member = $domain }
+      }
+      # CACertHash is written when the CA certificate is installed; a subordinate waiting for it has none.
+      $ca = Get-ItemProperty -Path (Join-Path $key $active)
+      $state = if ($ca.PSObject.Properties.Name -contains 'CACertHash') { 'installed' } else { 'pending' }
+      @{ state = $state; name = $active; domain_member = $domain }
+  register: ans_adcs__state_result
+
+- name: Note the CA state
+  ansible.builtin.set_fact:
+    ans_adcs__state: "{{ ans_adcs__state_result.output[0] }}"

@@ -1,0 +1,149 @@
+---
+# roles/ans_adcs/tasks/sub_install.yml
+#
+# Publishes the root's certificate and CRL over HTTP and in Active Directory, installs the subordinate's signed
+# certificate, and configures its CRL and AIA. The root CRL must be reachable at its URL before the certificate is
+# installed, because installing it checks the chain's revocation status.
+
+- name: Check the controller has the root CA files
+  ansible.builtin.stat:
+    path: "{{ ans_adcs_transfer_dir }}/{{ ans_adcs_root_ca_name }}.{{ item }}"
+  loop: [crt, crl]
+  delegate_to: localhost
+  register: ans_adcs__root_files
+
+- name: Fail without the root CA files
+  ansible.builtin.assert:
+    that: ans_adcs__root_files.results | map(attribute='stat.exists') | min
+    fail_msg: The root CA play did not leave its certificate and CRL in {{ ans_adcs_transfer_dir }}.
+    quiet: true
+
+- name: Create the CRL and AIA folder
+  ansible.windows.win_file:
+    path: "{{ ans_adcs_iis_physical_path }}"
+    state: directory
+
+- name: Serve the CRL and AIA folder from IIS
+  ansible.windows.win_powershell:
+    parameters:
+      Site: "{{ ans_adcs_iis_site }}"
+      Name: "{{ ans_adcs_iis_virtual_directory }}"
+      Path: "{{ ans_adcs_iis_physical_path }}"
+    script: |
+      param($Site, $Name, $Path)
+      $ErrorActionPreference = 'Stop'
+      Import-Module WebAdministration
+      $Ansible.Changed = $false
+      $vdir = Get-WebVirtualDirectory -Site $Site -Name $Name
+      if (-not $vdir) {
+          New-WebVirtualDirectory -Site $Site -Name $Name -PhysicalPath $Path | Out-Null
+          $Ansible.Changed = $true
+      } elseif ($vdir.PhysicalPath -ne $Path) {
+          Set-ItemProperty -Path "IIS:\Sites\$Site\$Name" -Name physicalPath -Value $Path
+          $Ansible.Changed = $true
+      }
+      # Delta CRL names end in '+', which IIS request filtering rejects unless double escaping is allowed.
+      $location = "$Site/$Name"
+      $filter = 'system.webServer/security/requestFiltering'
+      $current = (Get-WebConfigurationProperty -PSPath 'MACHINE/WEBROOT/APPHOST' -Location $location `
+          -Filter $filter -Name allowDoubleEscaping).Value
+      if (-not $current) {
+          Set-WebConfigurationProperty -PSPath 'MACHINE/WEBROOT/APPHOST' -Location $location `
+              -Filter $filter -Name allowDoubleEscaping -Value $true
+          $Ansible.Changed = $true
+      }
+
+- name: Publish the root CA certificate and CRL over HTTP
+  ansible.windows.win_copy:
+    src: "{{ ans_adcs_transfer_dir }}/{{ ans_adcs_root_ca_name }}.{{ item }}"
+    dest: "{{ ans_adcs_iis_physical_path }}\\{{ ans_adcs_root_ca_name }}.{{ item }}"
+  loop: [crt, crl]
+
+- name: Check the root CRL can be downloaded from its URL
+  ansible.windows.win_uri:
+    url: "{{ ans_adcs__url_base }}/{{ ans_adcs_root_ca_name }}.crl"
+    method: HEAD
+    use_proxy: false
+  register: ans_adcs__crl_check
+  failed_when: ans_adcs__crl_check.status_code | default(0) != 200
+
+- name: Trust the root CA certificate on the subordinate
+  ansible.windows.win_certificate_store:
+    path: "{{ ans_adcs_iis_physical_path }}\\{{ ans_adcs_root_ca_name }}.crt"
+    store_name: Root
+    store_location: LocalMachine
+    state: present
+
+- name: Publish the root CA certificate in Active Directory
+  ansible.windows.win_command:
+    argv: [certutil.exe, -dspublish, -f, "{{ ans_adcs_iis_physical_path }}\\{{ ans_adcs_root_ca_name }}.crt", RootCA]
+  register: ans_adcs__dspublish
+  changed_when: ans_adcs__dspublish.stdout is not search('already in DS store', ignorecase=true)
+  become: true
+  become_method: ansible.builtin.runas
+  become_user: "{{ ans_adcs_enterprise_admin_user }}"
+  vars:
+    ansible_become_password: "{{ ans_adcs_enterprise_admin_password }}"
+  when: ans_adcs_enterprise_admin_user | length > 0
+
+- name: Install the signed subordinate CA certificate
+  when: ans_adcs__state.state == 'pending'
+  block:
+    - name: Copy the signed subordinate CA certificate
+      ansible.windows.win_copy:
+        src: "{{ ans_adcs_transfer_dir }}/{{ ans_adcs_sub_ca_name }}-issued.crt"
+        dest: "{{ ans_adcs_work_dir }}\\{{ ans_adcs_sub_ca_name }}-issued.crt"
+
+    - name: Install the subordinate CA certificate
+      ansible.windows.win_command:
+        argv: [certutil.exe, -installcert, "{{ ans_adcs_work_dir }}\\{{ ans_adcs_sub_ca_name }}-issued.crt"]
+      become: true
+      become_method: ansible.builtin.runas
+      become_user: "{{ ans_adcs_enterprise_admin_user }}"
+      vars:
+        ansible_become_password: "{{ ans_adcs_enterprise_admin_password }}"
+
+    - name: Note that the subordinate CA is installed
+      ansible.builtin.set_fact:
+        ans_adcs__state: "{{ ans_adcs__state | combine({'state': 'installed'}) }}"
+
+- name: Configure the subordinate CA
+  ansible.builtin.include_tasks: ca_settings.yml
+  vars:
+    ans_adcs__ca_name: "{{ ans_adcs_sub_ca_name }}"
+    ans_adcs__ca_settings:
+      - { name: ValidityPeriod, type: string, data: Years }
+      - { name: ValidityPeriodUnits, type: dword, data: "{{ ans_adcs_issued_validity_years }}" }
+      - { name: CRLPeriod, type: string, data: "{{ ans_adcs_sub_crl_period }}" }
+      - { name: CRLPeriodUnits, type: dword, data: "{{ ans_adcs_sub_crl_period_units }}" }
+      - { name: CRLDeltaPeriod, type: string, data: "{{ ans_adcs_sub_crl_delta_period }}" }
+      - { name: CRLDeltaPeriodUnits, type: dword, data: "{{ ans_adcs_sub_crl_delta_period_units }}" }
+      - { name: CRLOverlapPeriod, type: string, data: "{{ ans_adcs_sub_crl_overlap_period }}" }
+      - { name: CRLOverlapUnits, type: dword, data: "{{ ans_adcs_sub_crl_overlap_units }}" }
+      - { name: AuditFilter, type: dword, data: 127 }
+      # 1 = publish CRLs here, 64 = publish delta CRLs here, 2 = put in issued certificates' CDP, 4 = put in CRLs
+      # so clients find the delta CRL. For the AIA: 1 = publish the CA certificate here, 2 = put in issued
+      # certificates' AIA.
+      - name: CRLPublicationURLs
+        type: multistring
+        data:
+          - "65:{{ ans_adcs_iis_physical_path }}\\%3%8%9.crl"
+          - "6:{{ ans_adcs__url_base }}/%3%8%9.crl"
+      - name: CACertPublicationURLs
+        type: multistring
+        data:
+          - "1:{{ ans_adcs_iis_physical_path }}\\%3%4.crt"
+          - "2:{{ ans_adcs__url_base }}/%3%4.crt"
+
+- name: Publish the subordinate CA certificate over HTTP
+  ansible.windows.win_command:
+    argv: [certutil.exe, -f, -ca.cert, "{{ ans_adcs_iis_physical_path }}\\{{ ans_adcs_sub_ca_name }}.crt"]
+    creates: "{{ ans_adcs_iis_physical_path }}\\{{ ans_adcs_sub_ca_name }}.crt"
+
+- name: Check the subordinate CRL can be downloaded from its URL
+  ansible.windows.win_uri:
+    url: "{{ ans_adcs__url_base }}/{{ ans_adcs_sub_ca_name }}.crl"
+    method: HEAD
+    use_proxy: false
+  register: ans_adcs__sub_crl_check
+  failed_when: ans_adcs__sub_crl_check.status_code | default(0) != 200

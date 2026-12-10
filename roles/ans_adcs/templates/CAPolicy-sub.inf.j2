@@ -1,0 +1,14 @@
+; {{ ansible_managed }}
+; Read once by Install-AdcsCertificationAuthority, and again when the subordinate CA certificate is renewed.
+[Version]
+Signature="$Windows NT$"
+
+[Certsrv_Server]
+CRLPeriod={{ ans_adcs_sub_crl_period }}
+CRLPeriodUnits={{ ans_adcs_sub_crl_period_units }}
+CRLDeltaPeriod={{ ans_adcs_sub_crl_delta_period }}
+CRLDeltaPeriodUnits={{ ans_adcs_sub_crl_delta_period_units }}
+AlternateSignatureAlgorithm=0
+; No certificate templates are published by default: ML-DSA support in templates is not documented yet, so publish
+; the ones you have tested by hand.
+LoadDefaultTemplates=0

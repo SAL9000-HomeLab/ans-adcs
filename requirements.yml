@@ -1,0 +1,12 @@
+---
+# Roles and collections the playbooks need. ans_features installs the Certification Authority and IIS features; the
+# repository is public and installed over https, so project syncs need no credentials.
+roles:
+  - name: ans_features
+    src: https://github.com/SAL9000-HomeLab/ans-features.git
+    scm: git
+    version: main
+
+collections:
+  - name: ansible.windows
+    version: ">=3.6.0,<4.0.0"

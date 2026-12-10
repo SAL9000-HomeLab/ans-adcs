@@ -1,0 +1,9 @@
+---
+# roles/ans_adcs/tasks/sub_publish_root_crl.yml
+#
+# Copies the root CRL fetched by root_crl.yml to the subordinate's HTTP folder.
+
+- name: Publish the root CRL over HTTP
+  ansible.windows.win_copy:
+    src: "{{ ans_adcs_transfer_dir }}/{{ ans_adcs_root_ca_name }}.crl"
+    dest: "{{ ans_adcs_iis_physical_path }}\\{{ ans_adcs_root_ca_name }}.crl"

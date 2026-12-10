@@ -1,0 +1,83 @@
+---
+# roles/ans_adcs/defaults/main.yml
+#
+# Two-tier ML-DSA PKI: an offline standalone root CA (inventory group adcs_root) and an online enterprise subordinate
+# CA (adcs_subordinate). Set the names and the CRL host name; the rest has working defaults. Put the shared values on
+# a parent group of both (adcs in the example inventory), because each tier reads the other's names.
+
+# CA common names. Letters, digits and hyphens only: they become file names in the CRL and AIA URLs (%3), and
+# spaces or other characters would be encoded differently in different places.
+ans_adcs_root_ca_name: ""
+ans_adcs_sub_ca_name: ""
+
+# Optional distinguished name suffix for both CA certificates, for example "O=Example,C=US". An enterprise CA
+# defaults to the domain's DC= components when this is empty.
+ans_adcs_ca_dn_suffix: ""
+
+# ML-DSA parameter set for each CA key: 44, 65 or 87. Key sizes are fixed by the set (see vars/main.yml).
+ans_adcs_root_parameter_set: 87
+ans_adcs_sub_parameter_set: 65
+
+# Host name clients use to fetch CRLs and CA certificates over HTTP, served by IIS on the subordinate. It goes into
+# every certificate, so pick a name that can outlive the server (for example pki.example.com) and point it at the
+# subordinate in DNS before running the role.
+ans_adcs_http_host: ""
+
+# IIS location for the CRLs and CA certificates on the subordinate.
+ans_adcs_iis_site: Default Web Site
+ans_adcs_iis_virtual_directory: CertEnroll
+ans_adcs_iis_physical_path: C:\PKI\CertEnroll
+
+# Lifetimes. The root signs its own certificate for ans_adcs_root_validity_years and the subordinate's for
+# ans_adcs_sub_validity_years; the subordinate issues certificates for at most ans_adcs_issued_validity_years.
+ans_adcs_root_validity_years: 20
+ans_adcs_sub_validity_years: 10
+ans_adcs_issued_validity_years: 2
+
+# Root CRL. The root is powered off between runs, so its CRL must be re-signed with playbook_root_crl.yml before it
+# expires: schedule that job well inside ans_adcs_root_crl_period_units months.
+ans_adcs_root_crl_period: Months
+ans_adcs_root_crl_period_units: 6
+ans_adcs_root_crl_overlap_period: Weeks
+ans_adcs_root_crl_overlap_units: 4
+
+# Subordinate CRL and delta CRL, which the online CA re-signs itself.
+ans_adcs_sub_crl_period: Weeks
+ans_adcs_sub_crl_period_units: 1
+ans_adcs_sub_crl_delta_period: Days
+ans_adcs_sub_crl_delta_period_units: 1
+ans_adcs_sub_crl_overlap_period: Days
+ans_adcs_sub_crl_overlap_units: 2
+
+# Lowest Windows Server 2025 build with ML-DSA in AD CS: 26100.32860 is KB5087539 (2026-05 security update).
+ans_adcs_min_build: 26100
+ans_adcs_min_ubr: 32860
+
+# The root is meant to be a standalone, non-domain-joined machine. Set true to allow a domain member (lab only).
+ans_adcs_root_allow_domain_member: false
+
+# Folder on each CA for request, certificate and CRL files that pass through the controller.
+ans_adcs_work_dir: C:\ProgramData\ans-adcs
+
+# Folder on the controller that carries files between the two CAs during one job. The playbooks create a temporary
+# folder and set ans_adcs__transfer_dir on localhost.
+ans_adcs_transfer_dir: "{{ hostvars['localhost']['ans_adcs__transfer_dir'] | default('') }}"
+
+# Account that installs the enterprise subordinate CA and publishes the root certificate to Active Directory. It
+# needs Enterprise Admins rights (the CA writes to the Configuration partition), in DOMAIN\user or UPN form. Give
+# both from an Ascender credential.
+ans_adcs_enterprise_admin_user: ""
+ans_adcs_enterprise_admin_password: ""
+
+# When set, the root's private key and database are backed up to ans_adcs_work_dir\backup, protected with this
+# password. Copy that folder off the machine afterwards. Give it from an Ascender credential.
+ans_adcs_root_backup_password: ""
+
+# Proxmox: the root CA VM's id, and the Proxmox node the power tasks run pvesh on (any node of the cluster). The
+# vmid is read from the first adcs_root host.
+ans_adcs_root_vmid: 0
+ans_adcs_proxmox_host: "{{ groups['proxmox'][0] | default('') }}"
+
+# Power the root off at the end of each job, and how long to wait for it to start or stop.
+ans_adcs_root_power_off: true
+ans_adcs_power_timeout: 600
